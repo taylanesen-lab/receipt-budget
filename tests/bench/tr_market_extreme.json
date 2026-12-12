@@ -1,0 +1,31 @@
+{
+ "items": [
+  [
+   "EKMEK",
+   15.0
+  ],
+  [
+   "SUT 1 LT",
+   38.5
+  ],
+  [
+   "YOGURT 500 GR",
+   45.5
+  ],
+  [
+   "DOMATES",
+   32.4
+  ],
+  [
+   "BEYAZ PEYNIR",
+   189.9
+  ],
+  [
+   "DETERJAN 3 KG",
+   219.0
+  ]
+ ],
+ "total": 540.3,
+ "date": "2026-12-05",
+ "dateOrder": "DMY"
+}

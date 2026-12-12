@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>OCR benchmark</title></head>
+<body><pre id="out">running…</pre>
+<script type="module">
+// Runs the app's real OCR + parser on every photo in tests/bench and scores it.
+// Open http://localhost:8000/tests/bench/bench.html (or run tests/bench/run-bench.mjs).
+import { recognize } from '../../js/ocr.js';
+import * as ocr from '../../js/ocr.js';
+import { parseReceipt } from '../../js/parser.js';
+import { similarity } from '../../js/match.js';
+
+const params = new URLSearchParams(location.search);
+const names = (params.get('cases') || ['us_grocery', 'tr_market', 'two_line_items'].flatMap((n) => ['easy', 'hard', 'extreme'].map((v) => `${n}_${v}`)).join(',')).split(',');
+const langs = params.get('langs') || 'eng+tur';
+const results = [];
+for (const name of names) {
+  const expected = await (await fetch(`${name}.json`)).json();
+  const blob = await (await fetch(`${name}.jpg`)).blob();
+  const t0 = performance.now();
+  const text = await recognize(blob, langs);
+  const got = parseReceipt(text, { dateOrder: expected.dateOrder });
+  const used = new Set();
+  let found = 0, priceOk = 0;
+  for (const [ename, eprice] of expected.items) {
+    let best = -1, bs = 0;
+    got.items.forEach((g, i) => { if (used.has(i)) return; const s = similarity(ename, g.name); if (s > bs) { bs = s; best = i; } });
+    if (best >= 0 && bs >= 0.6) { used.add(best); found++; if (Math.abs(got.items[best].price - eprice) < 0.005) priceOk++; }
+  }
+  results.push({ name, expected: expected.items.length, found, priceOk, extra: got.items.length - used.size,
+    totalOk: got.total != null && Math.abs(got.total - expected.total) < 0.005, dateOk: got.date === expected.date,
+    secs: +((performance.now() - t0) / 1000).toFixed(1), text, info: ocr.lastDebug?.info, png: params.has('dump') ? ocr.lastDebug?.canvas.toDataURL('image/png') : undefined, items: got.items.map((i) => `${i.name} | ${i.qty} | ${i.price}`) });
+  document.getElementById('out').textContent = JSON.stringify(results, null, 1);
+}
+window.__results = results;
+</script></body></html>

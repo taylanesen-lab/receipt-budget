@@ -1,11 +1,15 @@
 // On-device OCR with Tesseract.js (runs in the browser, free, works offline
 // after the first use once the language data is cached).
 
+import { toGray, prepareReceipt } from './imageprep.js';
+
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
 
 let scriptPromise;
 let worker;
 let workerLangs;
+/** The cleaned image + steps of the last scan, for the "what the scanner saw" view. */
+export let lastDebug = null;
 
 function loadScript() {
   if (!scriptPromise) {
@@ -53,40 +57,30 @@ export async function resizeToJpeg(blob, maxSide = 2000, quality = 0.85) {
   return new Promise((r) => c.toBlob(r, 'image/jpeg', quality));
 }
 
-/** Greyscale + contrast stretch, upscaled so small receipt text is readable. */
+/** Crop to the receipt, flatten lighting, straighten and scale (see imageprep.js). */
 async function preprocess(blob) {
   const bmp = await loadBitmap(blob);
-  // Tesseract likes ~30px tall characters; receipts photographed whole tend to be small.
-  const targetWidth = Math.min(2400, Math.max(1400, bmp.width));
-  const scale = targetWidth / bmp.width;
+  // keep plenty of pixels: the receipt is often only part of the photo
+  const k = Math.min(1, 3200 / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
   const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * scale);
-  c.height = Math.round(bmp.height * scale);
+  c.width = w;
+  c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  const img = ctx.getImageData(0, 0, c.width, c.height);
-  const d = img.data;
-
-  // Greyscale + histogram for percentile-based contrast stretch
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < d.length; i += 4) {
-    const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
-    d[i] = g;
-    hist[g]++;
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const gray = toGray(ctx.getImageData(0, 0, w, h).data, w, h);
+  const out = prepareReceipt(gray, w, h);
+  const oc = document.createElement('canvas');
+  oc.width = out.w;
+  oc.height = out.h;
+  const octx = oc.getContext('2d');
+  const id = octx.createImageData(out.w, out.h);
+  for (let i = 0, j = 0; j < out.g.length; i += 4, j++) {
+    id.data[i] = id.data[i + 1] = id.data[i + 2] = out.g[j];
+    id.data[i + 3] = 255;
   }
-  const total = d.length / 4;
-  let lo = 0, hi = 255, acc = 0;
-  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > total * 0.02) { lo = v; break; } }
-  acc = 0;
-  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > total * 0.02) { hi = v; break; } }
-  const range = Math.max(1, hi - lo);
-  for (let i = 0; i < d.length; i += 4) {
-    let v = ((d[i] - lo) * 255) / range;
-    v = v < 0 ? 0 : v > 255 ? 255 : v;
-    d[i] = d[i + 1] = d[i + 2] = v;
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
+  octx.putImageData(id, 0, 0);
+  return { canvas: oc, info: out.info };
 }
 
 /**
@@ -96,8 +90,9 @@ async function preprocess(blob) {
  * @returns {Promise<string>} recognised text
  */
 export async function recognize(blob, langs = 'eng', onProgress) {
-  const canvas = await preprocess(blob);
+  const { canvas, info } = await preprocess(blob);
   const w = await getWorker(langs, onProgress);
   const { data } = await w.recognize(canvas);
+  lastDebug = { canvas, info };
   return data.text;
 }

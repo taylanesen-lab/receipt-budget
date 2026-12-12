@@ -1,6 +1,7 @@
 import { db, uid } from './db.js';
 import { parseReceipt, round2 } from './parser.js';
 import { normalizeName, similarity } from './match.js';
+import * as ocr from './ocr.js';
 import { recognize, resizeToJpeg } from './ocr.js';
 import { readReceiptWithClaude, describeApiError, CATEGORIES, MODELS } from './ai.js';
 
@@ -363,6 +364,7 @@ async function processImage(file, useAi) {
       const labels = { 'loading tesseract core': 'Loading OCR engine…', 'loading language traineddata': 'Downloading language data (first time only)…', 'initializing api': 'Starting OCR…', 'recognizing text': 'Reading text…' };
       rawText = await recognize(file, state.settings.ocrLangs || 'eng', (status, p) => show(labels[status] || status, p));
       parsed = parseReceipt(rawText, { dateOrder: state.settings.dateOrder });
+      parsed.reader = 'device';
     }
     if (parsed.currency && !state.settings.currency) {
       state.settings.currency = parsed.currency;
@@ -375,12 +377,14 @@ async function processImage(file, useAi) {
       total: parsed.total,
       items: parsed.items.map((it) => ({ category: '', ...it })),
       rawText,
+      reader: parsed.reader || 'claude',
       image: jpeg,
+      scanned: ocr.lastDebug && parsed.reader === 'device' ? await new Promise((r) => ocr.lastDebug.canvas.toBlob(r, 'image/jpeg', 0.8)) : null,
       createdAt: Date.now(),
     };
     if (!state.draft.items.length) {
       state.draft.items.push({ name: '', qty: 1, unitPrice: 0, price: 0, category: '' });
-      toast('No items recognised. Try a sharper photo, or type them in.', 4000);
+      toast(state.settings.apiKey ? 'No items recognised. Try “Read again with Claude AI” below, or a sharper photo.' : 'No items recognised. Try a sharper, closer photo, or type them in.', 5000);
     }
     location.hash = '#/review';
   } catch (err) {
@@ -411,7 +415,18 @@ function viewReview() {
       <div id="items"></div>
       <button class="btn ghost" id="add">+ Add item</button>
     </section>
-    ${d.rawText ? `<details class="card"><summary>Recognised text</summary><pre class="raw">${esc(d.rawText)}</pre></details>` : ''}
+    ${d.image && d.reader === 'device' ? `
+      <section class="card">
+        <h2>Not right?</h2>
+        ${state.settings.apiKey
+          ? '<button class="btn" id="retryAi" style="width:100%">✨ Read again with Claude AI</button>'
+          : '<p class="muted small">Add a Claude API key in <a href="#/settings">Settings</a> for much better reading of hard receipts.</p>'}
+        <p class="muted small">Tips: receipt flat, filling most of the photo, bright light without shadows, camera straight above.</p>
+      </section>` : ''}
+    ${d.rawText ? `<details class="card"><summary>What the scanner saw</summary>
+      ${d.scanned ? `<img class="receipt-img" src="${URL.createObjectURL(d.scanned)}" alt="Cleaned-up image used for reading">` : ''}
+      <pre class="raw">${esc(d.rawText)}</pre>
+      <button class="btn small-btn" id="copyRaw">Copy text</button></details>` : ''}
     <div class="actions sticky">
       <button class="btn" id="cancel">Cancel</button>
       <button class="btn primary" id="save">Save receipt</button>
@@ -483,6 +498,32 @@ function viewReview() {
     renderItems();
     $items.querySelector('.item-edit:last-child .name').focus();
   };
+  const retry = document.getElementById('retryAi');
+  if (retry) retry.onclick = async () => {
+    retry.classList.add('disabled');
+    retry.textContent = 'Reading with Claude… (10–30 s)';
+    try {
+      const p = await readReceiptWithClaude(d.image, { apiKey: state.settings.apiKey, model: state.settings.model });
+      Object.assign(d, {
+        store: p.store || d.store,
+        date: p.date || d.date,
+        total: p.total ?? d.total,
+        items: p.items.map((it) => ({ category: '', ...it })),
+        reader: 'claude',
+      });
+      viewReview();
+      toast(`Claude found ${p.items.length} items`);
+    } catch (err) {
+      console.error(err);
+      toast(describeApiError(err), 5000);
+      retry.classList.remove('disabled');
+      retry.textContent = '✨ Read again with Claude AI';
+    }
+  };
+  const copy = document.getElementById('copyRaw');
+  if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(d.rawText); toast('Copied'); } catch { toast('Copy not available'); }
+  };
   document.getElementById('cancel').onclick = () => {
     if (!d.isEdit && !confirm('Discard this receipt?')) return;
     const back = d.isEdit ? `#/receipt/${d.id}` : '#/scan';
@@ -506,7 +547,7 @@ function viewReview() {
       }));
     d.total = t ? num(t) : sumItems(d.items);
     if (!d.items.length) return toast('Add at least one item.');
-    const { image, rawText, isEdit, ...record } = d;
+    const { image, rawText, isEdit, scanned, reader, ...record } = d;
     await db.putReceipt(record);
     if (image) await db.putImage(d.id, image);
     await reload();

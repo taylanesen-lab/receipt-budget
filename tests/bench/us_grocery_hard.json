@@ -1,0 +1,39 @@
+{
+ "items": [
+  [
+   "ORG BANANAS",
+   1.29
+  ],
+  [
+   "MILK 2% 1GAL",
+   4.49
+  ],
+  [
+   "EGGS LARGE 12CT",
+   3.99
+  ],
+  [
+   "SOURDOUGH LOAF",
+   5.99
+  ],
+  [
+   "CHEDDAR SHARP 8OZ",
+   3.79
+  ],
+  [
+   "GREEK YOGURT",
+   1.25
+  ],
+  [
+   "PAPER TOWELS 6PK",
+   8.99
+  ],
+  [
+   "DISH SOAP",
+   2.79
+  ]
+ ],
+ "total": 33.52,
+ "date": "2026-11-29",
+ "dateOrder": "MDY"
+}

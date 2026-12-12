@@ -103,3 +103,53 @@ test('OCR noise: colon as decimal point, but not on time lines', () => {
   const r = parseReceipt(`SHOP\nDate: 03/12/2026 14:22\nWHOLE MILK 1L        1:19\nTIME 10:45\nTOTAL 1.19`);
   assert.deepEqual(r.items.map((i) => [i.name, i.price]), [['WHOLE MILK 1L', 1.19]]);
 });
+
+test('two-line items: name, then qty x unit and total below', () => {
+  const r = parseReceipt(`CITY SUPERSTORE
+Date: 07/12/2026
+Whole Milk 1L
+2 x 1.15              2.30
+Bananas loose
+0.854 kg x 1.79/kg    1.53
+Basmati Rice 1kg
+l x 2.49              2.49
+Toothpaste
+                      2.20
+TOTAL                 8.52
+CARD                  8.52`);
+  assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.price]), [
+    ['Whole Milk 1L', 2, 2.3], ['Bananas loose', 0.854, 1.53], ['Basmati Rice 1kg', 1, 2.49], ['Toothpaste', 1, 2.2]]);
+  assert.equal(r.total, 8.52);
+});
+
+test('misread tax-rate codes are stripped from names', () => {
+  const r = parseReceipt(`MARKET
+EKMEK                  S1 *15,00
+SUT 1 LT                %1 *38,50
+2 AD X 22,75
+YOGURT 500 GR           %1 #45,50
+DETERJAN 3 KG          520 *219,00
+TOPLAM                *318,00`);
+  assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.price]), [
+    ['EKMEK', 1, 15], ['SUT 1 LT', 1, 38.5], ['YOGURT 500 GR', 2, 45.5], ['DETERJAN 3 KG', 1, 219]]);
+});
+
+test('junk characters from paper edges are ignored', () => {
+  const r = parseReceipt(`| SHOP
+ORG BANANAS              1.29 F      |
+| GREEK YOGURT             1.25 F      |
+BEYAZ PEYNIR            %1 *189,90   {
+TOTAL                   192.44      |`);
+  assert.deepEqual(r.items.map((i) => [i.name, i.price]), [['ORG BANANAS', 1.29], ['GREEK YOGURT', 1.25], ['BEYAZ PEYNIR', 189.9]]);
+  assert.equal(r.total, 192.44);
+});
+
+test('more OCR misreads: tax letter as digit, %20 as 420, TOPKOV', () => {
+  const r = parseReceipt(`SHOP
+DISH SOAP                2.79 7
+DETERJAN 3 KG        420 *219,00
+“ TOPKOV                  «40,12 |
+“TOPLAM             *221,79`);
+  assert.deepEqual(r.items.map((i) => [i.name, i.price]), [['DISH SOAP', 2.79], ['DETERJAN 3 KG', 219]]);
+  assert.equal(r.total, 221.79);
+});

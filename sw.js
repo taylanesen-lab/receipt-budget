@@ -1,9 +1,9 @@
 // Offline support. App files: network first (so updates show up), cache as fallback.
 // OCR engine / language data / SDK from CDNs: cache first (they are versioned).
-const CACHE = 'receipt-budget-v1';
+const CACHE = 'receipt-budget-v2';
 const APP_SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/parser.js', 'js/match.js', 'js/ocr.js', 'js/ai.js',
+  'js/app.js', 'js/db.js', 'js/parser.js', 'js/match.js', 'js/ocr.js', 'js/ai.js', 'js/imageprep.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'esm.sh', 'tessdata.projectnaptha.com'];

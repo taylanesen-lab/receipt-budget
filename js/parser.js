@@ -48,8 +48,10 @@ export function parseAmount(raw) {
 }
 
 // A price at (or near) the end of a line, e.g. "MILK 1L      1,29 A" or "EKMEK *12,50"
-const PRICE_AT_END = /(-?\s?[*₺$€£]?\s?\d{1,3}(?:[ .,]\d{3})*[.,]\s?\d{2}|-?\s?[*₺$€£]?\s?\d+[.,]\s?\d{2})\s*-?\s*(?:[A-Za-z*%]{0,3}|TL|EUR|USD|GBP)?\s*$/;
-const QTY_RE = /(\d+(?:[.,]\d{1,3})?)\s*(?:x|X|\*|@|adet|ad\.?|pcs|stk|kg)\s*(?:x|X|@)?\s*[*₺$€£]?\s*(\d+[.,]\d{2})/;
+const PRICE_AT_END = /(-?\s?[*#«₺$€£]?\s?\d{1,3}(?:[ .,]\d{3})*[.,]\s?\d{2}|-?\s?[*#«₺$€£]?\s?\d+[.,]\s?\d{2})\s*-?\s*(?:[A-Za-z*%]{0,3}|TL|EUR|USD|GBP|\s\d)?\s*$/;
+const QTY_RE = /(?<![\p{L}\d])(\d+(?:[.,]\d{1,3})?)\s*(?:x|\*|@|adet|ad\.?|pcs|stk|st|kg|lb)\s*(?:x|@)?\s*[*#₺$€£]?\s*(\d+[.,]\d{2})(?:\s*\/\s*(?:kg|lb|ad|st|pc))?/iu;
+// OCR reads a leading quantity 1 as l, I or |
+const fixQtyOcr = (line) => line.replace(/^([lI|])(\s*[x@*]\s*\d)/i, '1$2');
 
 const TIME_HINT = /\b(am|pm|saat|time|uhr|uhrzeit|heure|hora|date|datum|tarih)\b/i;
 
@@ -69,14 +71,19 @@ function extractPrice(line) {
 }
 
 function cleanName(name) {
-  return name
+  let n = name
     .replace(/^[\s*#.:\-]+/, '')
-    .replace(/\b\d{5,}\b/g, '') // barcodes / article numbers
-    .replace(/[*_|]+/g, ' ')
-    .replace(/\s+%?\d{1,2}\s*$/, '') // trailing tax rate like " %8" or " 18"
-    .replace(/\s{2,}/g, ' ')
-    .replace(/[\s.:\-]+$/, '')
-    .trim();
+    .replace(/\b\d{7,}\b/g, ''); // barcodes / article numbers
+  // Repeatedly strip trailing junk: symbols, tax codes like "%1", "S1", "%20", "18%", "520" (=%20), tax letters
+  for (let i = 0; i < 4; i++) {
+    const before = n;
+    n = n
+      .replace(/[\s*#_|~:.,\-]+$/, '')
+      .replace(/\s+(?:[%S$54]\s?\d{1,2}|\d{1,2}\s?%|%)$/, '') // "%1", OCR: "S1", "520", "420"
+      .replace(/\s+[«»]$/, '');
+    if (n === before) break;
+  }
+  return n.replace(/[*_|#]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
 function letterCount(s) {
@@ -115,6 +122,20 @@ export function parseDate(text, dateOrder = 'DMY') {
   return null;
 }
 
+// Remove OCR junk at line edges (paper edges / shadows read as "|", "{", ":" etc.)
+function cleanLine(l) {
+  let s = l.replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 3; i++) {
+    const before = s;
+    s = s
+      .replace(/(?:\s+[^\p{L}\d\s*#%$€£₺-]{1,3}|[|{}\[\]~`'"!_]+)$/u, '') // trailing "|", " {", " :"
+      .replace(/^(?:[^\p{L}\d\s*#$€£₺-]{1,3}\s+|[|{}\[\]~`'"!_“”«»]+\s*)/u, '') // leading "| ", "{ "
+      .trim();
+    if (s === before) break;
+  }
+  return s;
+}
+
 /**
  * @param {string} text raw OCR text
  * @param {{dateOrder?: 'DMY'|'MDY'}} opts
@@ -123,7 +144,7 @@ export function parseDate(text, dateOrder = 'DMY') {
 export function parseReceipt(text, opts = {}) {
   const lines = (text || '')
     .split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .map(cleanLine)
     .filter(Boolean);
 
   // Store: first line near the top with enough letters and no price
@@ -139,47 +160,60 @@ export function parseReceipt(text, opts = {}) {
 
   const items = [];
   let total = null;
-  let pendingQty = null; // qty line that appears before its item ("2 X 1,99")
+  let pendingQty = null; // qty line printed before its item ("2 X 1,99")
+  let pendingName = null; // name line whose price is on the next line
   let reachedTotal = false;
 
-  for (const line of lines) {
+  const isSkip = (fn) => SKIP_WORDS.some((w) => fn === w || fn.startsWith(w + ' ') || fn.startsWith(w + ':') || fn.includes(' ' + w + ' ') || fn.endsWith(' ' + w));
+  const addItem = (name, price, qty = 1, unitPrice = price) => {
+    items.push({ name, qty, unitPrice: round2(unitPrice), price: round2(price) });
+    pendingName = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = fixQtyOcr(rawLine);
     const f = fold(line);
     const price = extractPrice(line);
 
     if (TOTAL_RE.test(f) && !SUBTOTAL_RE.test(f) && price) {
-      if (!reachedTotal || total == null) total = Math.abs(price.value);
-      reachedTotal = true;
+      if (total == null) total = Math.abs(price.value);
+      // Lines after the total are payment info, but only trust the cut-off once we have items
+      if (items.length) reachedTotal = true;
+      pendingName = null;
       continue;
     }
     if (reachedTotal) continue;
 
-    // Quantity line on its own, e.g. "2 X 1,99" or "0,534 kg x 3,99"
+    // Quantity line, e.g. "2 X 1,99", "0,534 kg x 3,99/kg 2,13", "2 x 1.15   2.30"
     const q = line.match(QTY_RE);
-    if (q) {
+    if (q && letterCount(cleanName(line.slice(0, q.index))) < 2) {
       const qty = parseAmount(q[1]);
       const unit = parseAmount(q[2]);
-      const namePart = cleanName(line.slice(0, q.index));
       const after = line.slice(q.index + q[0].length);
       const lineTotal = extractPrice(after);
-      if (letterCount(namePart) < 2) {
-        const last = items[items.length - 1];
-        const expected = qty * unit;
-        if (lineTotal && letterCount(cleanName(after.slice(0, lineTotal.index))) >= 2) {
-          // "2 x 1,99 PRODUCT NAME 3,98"
-          const name = cleanName(after.slice(0, lineTotal.index));
-          items.push({ name, qty, unitPrice: unit, price: lineTotal.value });
-        } else if (last && Math.abs(last.price - expected) < 0.02 && last.qty === 1) {
-          // qty line printed after its item
-          last.qty = qty;
-          last.unitPrice = unit;
-        } else {
-          pendingQty = { qty, unit };
-        }
-        continue;
+      const nameAfter = cleanName(lineTotal ? after.slice(0, lineTotal.index) : after);
+      const value = lineTotal ? lineTotal.value : round2(qty * unit);
+      const last = items[items.length - 1];
+      if (letterCount(nameAfter) >= 3) {
+        addItem(nameAfter, value, qty, unit); // "2 x 1,99 PRODUCT 3,98"
+      } else if (pendingName) {
+        addItem(pendingName, value, qty, unit); // name was on the line above
+      } else if (last && last.qty === 1 && Math.abs(last.price - qty * unit) < 0.02) {
+        last.qty = qty; // qty line printed after its item
+        last.unitPrice = round2(unit);
+      } else {
+        pendingQty = { qty, unit };
       }
+      continue;
     }
 
-    if (!price) continue;
+    if (!price) {
+      // Possibly an item name whose price is printed on the next line
+      const name = cleanName(line);
+      const fn = fold(name);
+      pendingName = letterCount(name) >= 3 && !isSkip(fn) && !parseDate(line) && !TOTAL_RE.test(fn) ? name : null;
+      continue;
+    }
 
     const name = cleanName(line.slice(0, price.index));
     const fn = fold(name);
@@ -190,22 +224,25 @@ export function parseReceipt(text, opts = {}) {
         last.price = round2(last.price - Math.abs(price.value));
         last.discount = round2((last.discount || 0) + Math.abs(price.value));
       }
+      pendingName = null;
       continue;
     }
 
-    if (letterCount(name) < 2) continue;
-    if (SKIP_WORDS.some((w) => fn === w || fn.startsWith(w + ' ') || fn.includes(' ' + w + ' ') || fn.endsWith(' ' + w))) continue;
-    if (price.value === 0) continue;
-
-    const item = { name, qty: 1, unitPrice: price.value, price: price.value };
-    if (pendingQty) {
-      if (Math.abs(pendingQty.qty * pendingQty.unit - price.value) < 0.02) {
-        item.qty = pendingQty.qty;
-        item.unitPrice = pendingQty.unit;
-      }
-      pendingQty = null;
+    if (letterCount(name) < 2) {
+      // price-only line: belongs to the name line above
+      if (pendingName && price.value > 0) addItem(pendingName, price.value);
+      continue;
     }
-    items.push(item);
+    if (isSkip(fn) || /^top\s?k[dao0]v/.test(fn) || price.value === 0) { pendingName = null; continue; }
+    // Mostly digits/symbols with a couple of letters: OCR noise, not a product
+    if (letterCount(name) < 3 && name.length > 4) { pendingName = null; continue; }
+
+    if (pendingQty && Math.abs(pendingQty.qty * pendingQty.unit - price.value) < 0.02) {
+      addItem(name, price.value, pendingQty.qty, pendingQty.unit);
+    } else {
+      addItem(name, price.value);
+    }
+    pendingQty = null;
   }
 
   return { store, date, total, items };
